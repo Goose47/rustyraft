@@ -1,0 +1,8 @@
+[Ok]
+ip="127.0.0.1"
+port=8001
+initial_leader=false
+peers = [
+    { ip = "127.0.0.1",  port= 8000 },
+    { ip = "127.0.0.1",  port= 8002 },
+]

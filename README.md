@@ -1,0 +1,1 @@
+cargo add tokio --features macros,rt-multi-thread
