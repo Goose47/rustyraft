@@ -1,9 +1,9 @@
 use std::env;
-use std::net::Ipv4Addr;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use log::{info, warn};
 use reqwest::{Client};
+use raft::cluster;
 use raft::logger::Logger;
 use raft::config::{read_config};
 use raft::transport::router;
@@ -25,36 +25,31 @@ async fn main() {
     };
 
     Logger::setup(format!("{}:{}", config.ip, config.port));
-
-    let mut this_node = Node::new(config.ip, config.port);
+    let mut state = cluster::NodeState::Follower();
     if config.initial_leader {
-        this_node.state = NodeState::Leader();
+        state = cluster::NodeState::Leader()
     }
-    let this_node = Arc::new(this_node);
+    let manager = cluster::Manager::new(config.ip, config.port, state, config.peers);
+    let manager = Arc::new(manager);
 
-    let mut peer_nodes: Vec<Node> = vec![];
-    for peer in config.peers {
-        peer_nodes.push(Node::new(peer.ip, peer.port))
-    }
-    let peer_nodes = Arc::new(peer_nodes);
-
-    let this_node_clone = Arc::clone(&this_node);
-    let peer_nodes_clone = Arc::clone(&peer_nodes);
     tokio::spawn(async move {
+        let manager = Arc::clone(&manager);
+        let this_node = manager.get_this_node();
         loop {
-            match this_node_clone.state {
-                NodeState::Follower() => {
+            match this_node.state {
+                cluster::NodeState::Follower() => {
                     // just happy life
                 },
-                NodeState::Candidate() => {
+                cluster::NodeState::Candidate() => {
                     // start election
                 },
-                NodeState::Leader() => 'block: {
+                cluster::NodeState::Leader() => 'block: {
                     let client = Client::builder().timeout(Duration::from_secs(3)).build().unwrap();
                     let available_node_counter = Arc::new(Mutex::new(0));
 
                     let mut tasks = vec![];
-                    for node in peer_nodes_clone.iter() {
+                    let nodes = manager.get_peer_nodes();
+                    for node in nodes.iter() {
                         let client = client.clone();
                         let available_node_counter = Arc::clone(&available_node_counter);
                         let node = node.clone();
@@ -94,13 +89,13 @@ async fn main() {
 
                     let available_node_counter = *available_node_counter.lock().unwrap();
 
-                    if available_node_counter < peer_nodes_clone.len() / 2 {
+                    if available_node_counter < nodes.len() / 2 {
                         warn!("cluster is unhealthy: more than 50% nodes are unavailable");
                         break 'block;
                     }
 
-                    if available_node_counter != peer_nodes_clone.len() {
-                        warn!("cluster is partly healthy: {} nodes are unavailable", peer_nodes_clone.len() - available_node_counter);
+                    if available_node_counter != nodes.len() {
+                        warn!("cluster is partly healthy: {} nodes are unavailable", nodes.len() - available_node_counter);
                         break 'block;
                     }
                     warn!("cluster is healthy: all nodes are available");
@@ -115,28 +110,4 @@ async fn main() {
     let server = Server::new(config.ip, config.port);
 
     server.serve(router).await
-}
-
-#[derive(Clone)]
-pub struct Node {
-    ip: Ipv4Addr,
-    port: i32,
-    pub state: NodeState,
-}
-
-impl Node {
-    pub fn new(ip: Ipv4Addr, port: i32) -> Node {
-        Node { ip, port, state: NodeState::Follower() }
-    }
-
-    pub fn socket_string(&self) -> String {
-        format!("{}:{}", self.ip.to_string(), self.port)
-    }
-}
-
-#[derive(Clone)]
-pub enum NodeState {
-    Follower(),
-    Candidate(),
-    Leader(),
 }
